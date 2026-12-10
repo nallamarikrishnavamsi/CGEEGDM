@@ -12,11 +12,6 @@ Everything else -- GraphConv, symmetric_normalize, the GCN layer stack, residual
 connections, dropout -- is copied unchanged from graph_encoder.py. Only the return
 value of forward() differs: node embeddings instead of the pooled readout.
 
-The existing LearnedReadout is KEPT (not deleted) and still used, but only to
-produce a SEPARATE pooled embedding for the alignment branch (see
-GROUND_TRUTH: original graph_conditioned_classifier.py's alignment_head expects
-a single global [B, graph_dim] vector; we preserve that by pooling explicitly
-here, rather than changing AlignmentHead itself).
 """
 import torch
 import torch.nn as nn
@@ -45,36 +40,13 @@ class GraphConv(nn.Module):
         return F.relu(x)
 
 
-class LearnedReadout(nn.Module):
-    """Identical to graph_encoder.py's LearnedReadout. Kept and used ONLY
-    for the separate alignment-branch pooling in GraphEncoderChannelwise."""
-    def __init__(self, hidden_dim):
-        super().__init__()
-        self.score_mlp = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim // 2),
-            nn.GELU(),
-            nn.Linear(hidden_dim // 2, 1),
-        )
-
-    def forward(self, x):
-        score  = self.score_mlp(x)              # [B, N, 1]
-        weight = torch.softmax(score, dim=1)
-        readout = (weight * x).sum(dim=1)        # [B, hidden_dim]
-        return readout, weight.squeeze(-1)
-
-
 class GraphEncoderChannelwise(nn.Module):
     """
     Multi-layer GCN over the iCOH-derived adjacency matrix -- same GCN body
     as GraphEncoder, but forward() returns PER-NODE embeddings instead of a
     pooled global embedding.
 
-    forward() returns a tuple:
-        node_embeddings : [B, N, hidden_dim]  -- for channel-wise FiLM
-        pooled_for_align: [B, hidden_dim]     -- for AlignmentHead only,
-                                                  via the SAME LearnedReadout
-                                                  used in the original file
-                                                  (kept, not reimplemented)
+    forward() returns node_embeddings : [B, N, hidden_dim] -- for channel-wise FiLM
 
     Args identical to GraphEncoder (num_nodes, node_feat_dim, hidden_dim,
     out_dim, layers, dropout). hidden_dim must equal out_dim, same
@@ -95,8 +67,6 @@ class GraphEncoderChannelwise(nn.Module):
             GraphConv(hidden_dim, hidden_dim) for _ in range(layers)
         ])
         self.dropout = nn.Dropout(dropout)
-        self.readout = LearnedReadout(hidden_dim)  # kept, alignment-branch only
-        self._last_node_weights = None
 
     def forward(self, adj, node_features=None):
         """
@@ -108,10 +78,6 @@ class GraphEncoderChannelwise(nn.Module):
         Returns:
             node_embeddings  : [B, N, hidden_dim] -- raw (no L2)
                                 (dim=-1), for FiLM conditioning.
-            pooled_for_align : [B, hidden_dim] -- raw, via the
-                                SAME LearnedReadout mechanism as the
-                                original file, for AlignmentHead ONLY.
-                                Explicitly NOT used for FiLM.
         """
         B = adj.size(0)
 
@@ -133,12 +99,4 @@ class GraphEncoderChannelwise(nn.Module):
 
         node_embeddings = x  # [B, N, hidden_dim], passed to FiLM as-is (Perez et al. 2018)
 
-        # Separate, explicit pooling -- ONLY for the alignment branch.
-        # Uses the same LearnedReadout as the original file, applied here
-        # to the un-normalized node features (matching original's own
-        # order: pool first, then normalize).
-        pooled, node_weights = self.readout(x)
-        self._last_node_weights = node_weights.detach()
-        pooled_for_align = pooled  # [B, hidden_dim]; AlignmentHead normalizes its own projections
-
-        return node_embeddings, pooled_for_align
+        return node_embeddings

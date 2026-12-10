@@ -32,7 +32,6 @@ srun python src/finetune_graphcond.py \
     --backbone_ckpt checkpoints/backbone.ckpt \
     --batch_size 32 \
     --epochs 50 \
-    --lambda_align 0.0 \
     --use_graph 0 \
     --extractor_mode original \
     --fix_extractor_fold 0 \

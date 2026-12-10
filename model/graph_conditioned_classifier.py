@@ -23,7 +23,6 @@ import torch.nn as nn
 from .graph_encoder import GraphEncoder
 from .graph_utils import vector_to_adjacency
 from .graph_film import GraphFiLM
-from .alignment import AlignmentHead
 
 
 class GraphConditionedClassifier(nn.Module):
@@ -79,13 +78,8 @@ class GraphConditionedClassifier(nn.Module):
             token_dim = token_dim,
             graph_dim = graph_dim,
         ) if use_graph else None
-        self.alignment_head = AlignmentHead(
-            token_dim = token_dim,
-            graph_dim = graph_dim,
-            proj_dim  = 128,
-        ) if use_graph else None
 
-    def forward(self, input, icoh_vec, data_is_cached=False, rate=1, return_alignment=False):
+    def forward(self, input, icoh_vec, data_is_cached=False, rate=1):
         """
         Args:
             input         : EEG signal or cached tokens
@@ -105,7 +99,7 @@ class GraphConditionedClassifier(nn.Module):
                 self.classifier.extractor.start:self.classifier.extractor.end,
                 :, :, :, :, :
             ]
-        tokens_pre_film = tokens  # capture before FiLM: alignment must not be self-referential
+        tokens_pre_film = tokens  # captured before FiLM; graph node features are read from these
 
         # ── Step 2: Graph-conditioned FiLM on latent tokens ───────────────
         if self.use_graph:
@@ -127,13 +121,6 @@ class GraphConditionedClassifier(nn.Module):
         rep = self.classifier.decoder(tokens)[self.classifier.use_rep_idx]
         cls = self.classifier.classifier(rep)
 
-        if return_alignment:
-            if self.use_graph:
-                z_token, z_graph = self.alignment_head(tokens_pre_film, graph_emb)
-            else:
-                z_token, z_graph = None, None
-            return cls, z_token, z_graph
-
         return cls
 
     def get_new_params(self):
@@ -141,8 +128,7 @@ class GraphConditionedClassifier(nn.Module):
         if not self.use_graph:
             return []
         return list(self.graph_encoder.parameters()) + \
-               list(self.graph_modulator.parameters()) + \
-               list(self.alignment_head.parameters())
+               list(self.graph_modulator.parameters())
 
     def get_backbone_params(self):
         """Return original EEGDM classifier parameters."""

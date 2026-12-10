@@ -7,18 +7,12 @@ Wires together GraphEncoderChannelwise + GraphFiLMChannelwise so that
 each EEG channel c's latent tokens are conditioned by graph node c's own
 embedding, rather than one global graph embedding conditioning every channel.
 
-AlignmentHead (model/alignment.py) is imported UNCHANGED -- it still expects a
-single global [B, graph_dim] vector. Per instructions, this is preserved by
-using GraphEncoderChannelwise's separate pooled_for_align output (produced via
-the same LearnedReadout mechanism as the original file) ONLY for alignment,
-explicitly kept out of the FiLM path.
 """
 import torch
 import torch.nn as nn
 from .graph_encoder_channelwise import GraphEncoderChannelwise
 from .graph_utils import vector_to_adjacency
 from .graph_film import GraphFiLMChannelwise
-from .alignment import AlignmentHead
 
 
 class GraphConditionedClassifierChannelwise(nn.Module):
@@ -65,13 +59,8 @@ class GraphConditionedClassifierChannelwise(nn.Module):
             graph_dim = graph_dim,
         ) if use_graph else None
 
-        self.alignment_head = AlignmentHead(
-            token_dim = token_dim,
-            graph_dim = graph_dim,
-            proj_dim  = 128,
-        ) if use_graph else None
 
-    def forward(self, input, icoh_vec, data_is_cached=False, rate=1, return_alignment=False):
+    def forward(self, input, icoh_vec, data_is_cached=False, rate=1):
         if not data_is_cached and self.random_tokens:
             tokens = self._fixed_random_tokens(input, rate)
         elif not data_is_cached:
@@ -97,7 +86,7 @@ class GraphConditionedClassifierChannelwise(nn.Module):
             node_feats = tokens_pre_film.mean(dim=(1, 3))  # [B, 1, 1, C, H]
             node_feats = node_feats.reshape(tokens_pre_film.size(0), self.graph_encoder.num_nodes, -1)  # [B, C, H]
 
-            node_embeddings, pooled_for_align = self.graph_encoder(adj, node_features=node_feats)
+            node_embeddings = self.graph_encoder(adj, node_features=node_feats)
 
             assert node_embeddings.shape[1] == tokens.shape[-2], (
                 f"graph node count ({node_embeddings.shape[1]}) must match "
@@ -107,18 +96,9 @@ class GraphConditionedClassifierChannelwise(nn.Module):
             )
 
             tokens = self.graph_modulator(tokens, node_embeddings)
-        else:
-            pooled_for_align = None
 
         rep = self.classifier.decoder(tokens)[self.classifier.use_rep_idx]
         cls = self.classifier.classifier(rep)
-
-        if return_alignment:
-            if self.use_graph:
-                z_token, z_graph = self.alignment_head(tokens_pre_film, pooled_for_align)
-            else:
-                z_token, z_graph = None, None
-            return cls, z_token, z_graph
 
         return cls
 
@@ -138,8 +118,7 @@ class GraphConditionedClassifierChannelwise(nn.Module):
         if not self.use_graph:
             return []
         return list(self.graph_encoder.parameters()) + \
-               list(self.graph_modulator.parameters()) + \
-               list(self.alignment_head.parameters())
+               list(self.graph_modulator.parameters())
 
     def get_backbone_params(self):
         return list(self.classifier.parameters())

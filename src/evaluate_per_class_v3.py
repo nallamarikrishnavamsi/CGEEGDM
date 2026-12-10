@@ -49,8 +49,8 @@ def get_predictions(ckpt_path, data_root, test_csv, signal_cache, device='cuda',
         icoh_vec = icoh_vec.to(device)
 
         # Use EMA weights, matching validation_step/test_step convention
-        logits, _, _ = model.ema(
-            (signal, None), icoh_vec, return_alignment=True
+        logits = model.ema(
+            (signal, None), icoh_vec
         )
         preds = logits.argmax(dim=-1).cpu().numpy()
         hard  = soft_label.argmax(dim=-1).cpu().numpy()

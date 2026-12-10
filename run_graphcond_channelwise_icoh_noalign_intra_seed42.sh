@@ -29,7 +29,6 @@ srun python src/finetune_graphcond_channelwise.py \
     --backbone_ckpt checkpoints/backbone.ckpt \
     --batch_size 32 \
     --epochs 50 \
-    --lambda_align 0.0 \
     --use_graph 1 \
     --augment_icoh 1 \
     --fix_extractor_fold 0 \

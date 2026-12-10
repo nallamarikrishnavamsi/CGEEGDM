@@ -22,7 +22,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from model.diffusion_model_pl import PLDiffusionModel
 from model.classifier import Classifier
 from model.graph_conditioned_classifier import GraphConditionedClassifier
-from model.alignment import cosine_alignment_loss
 from src.util import EarlyStoppingWithWarmup
 from model.extractor_foldfix import LatentActivityExtractorFoldFix
 from model.extractor_nofold import LatentActivityExtractorNoFold
@@ -106,11 +105,9 @@ class PrintEpochCallback(pl.Callback):
 
 class PLGraphConditionedClassifier(pl.LightningModule):
     def __init__(self, classifier_model_kwargs, opt_kwargs, sch_kwargs,
-                 n_class=6, lambda_align=0.1,
+                 n_class=6,
                  use_graph=True,
                  backbone_ckpt='checkpoints/backbone.ckpt',
-                 align_start_epoch=5,
-                 align_ramp_epochs=5,
                  gcn_layers=3,
                  graph_dim=128,
                  gcn_dropout=0.1,
@@ -120,7 +117,6 @@ class PLGraphConditionedClassifier(pl.LightningModule):
                  extractor_mode='fold_fix'):
         super().__init__()
         self.save_hyperparameters()
-        self.lambda_align = lambda_align
 
         backbone = load_original_backbone(backbone_ckpt)
 
@@ -159,7 +155,7 @@ class PLGraphConditionedClassifier(pl.LightningModule):
         # Backbone is frozen: LatentActivityExtractor (model/classifier.py) calls
         # p.detach_() on all backbone params (requires_grad=False) and its forward()
         # runs under @torch.no_grad(). Only GraphConditionedClassifier's new modules
-        # (GraphEncoder, GraphFiLM, AlignmentHead, classifier head) are
+        # (GraphEncoder, GraphFiLM, classifier head) are
         # trained. See GROUND_TRUTH_EXCEPTIONS.md.
 
         self.val_metrics = MetricCollection({
@@ -172,43 +168,16 @@ class PLGraphConditionedClassifier(pl.LightningModule):
     def _shared_step(self, batch, use_ema=False):
         signal, soft_label, icoh_vec = batch
         model = self.ema if use_ema else self.model
-        logits, z_token, z_graph = model(
-            (signal, None), icoh_vec, return_alignment=True
-        )
+        logits = model((signal, None), icoh_vec)
 
-        task_loss = F.kl_div(
+        loss = F.kl_div(
             F.log_softmax(logits, dim=-1), soft_label, reduction='batchmean'
         )
-
-        align_start = self.hparams.get('align_start_epoch', 5)
-        if z_token is None or self.current_epoch < align_start:
-            align_loss = torch.tensor(
-                0.0,
-                device=task_loss.device,
-                dtype=task_loss.dtype,
-            )
-            effective_lambda_align = 0.0
-        else:
-            align_loss = cosine_alignment_loss(z_token, z_graph)
-            # Scheduled ramp-up of alignment weight after align_start:
-            # linearly interpolate from 0 -> lambda_align over
-            # align_ramp_epochs epochs, avoiding an abrupt loss-term
-            # discontinuity right at align_start.
-            align_ramp_epochs = self.hparams.get('align_ramp_epochs', 5)
-            epochs_since_start = self.current_epoch - align_start
-            ramp_frac = min(1.0, (epochs_since_start + 1) / max(1, align_ramp_epochs))
-            effective_lambda_align = self.lambda_align * ramp_frac
-
-        loss = task_loss + effective_lambda_align * align_loss
-        self.log('train/lambda_align_effective', effective_lambda_align,
-                 on_step=False, on_epoch=True, sync_dist=True)
-        return loss, task_loss, align_loss, logits, soft_label
+        return loss, logits, soft_label
 
     def training_step(self, batch, batch_idx):
-        loss, task_loss, align_loss, logits, soft_label = self._shared_step(batch)
+        loss, logits, soft_label = self._shared_step(batch)
         self.log('train/loss', loss, prog_bar=True, sync_dist=True)
-        self.log('train/task_loss', task_loss)
-        self.log('train/align_loss', align_loss)
         return loss
 
     def optimizer_step(self, *args, **kwargs):
@@ -221,7 +190,7 @@ class PLGraphConditionedClassifier(pl.LightningModule):
             self.ema.update()
 
     def validation_step(self, batch, batch_idx):
-        loss, task_loss, align_loss, logits, soft_label = self._shared_step(batch, use_ema=True)
+        loss, logits, soft_label = self._shared_step(batch, use_ema=True)
         preds = logits.argmax(dim=-1)
         hard  = soft_label.argmax(dim=-1)
         self.val_metrics.update(preds, hard)
@@ -233,13 +202,11 @@ class PLGraphConditionedClassifier(pl.LightningModule):
         self.val_metrics.reset()
 
     def test_step(self, batch, batch_idx):
-        loss, task_loss, align_loss, logits, soft_label = self._shared_step(batch, use_ema=True)
+        loss, logits, soft_label = self._shared_step(batch, use_ema=True)
         preds = logits.argmax(dim=-1)
         hard  = soft_label.argmax(dim=-1)
         self.test_metrics.update(preds, hard)
         self.log('test/loss', loss)
-        self.log('test/task_loss', task_loss)
-        self.log('test/align_loss', align_loss)
 
     def on_test_epoch_end(self):
         self.log_dict(self.test_metrics.compute(), prog_bar=True, sync_dist=True)
@@ -260,7 +227,7 @@ class PLGraphConditionedClassifier(pl.LightningModule):
         graph_wd        = self.hparams['opt_kwargs'].get('graph_weight_decay', 0.05)
         betas = self.hparams['opt_kwargs'].get('betas', (0.9, 0.98))
 
-        GRAPH_PREFIXES = ('graph_encoder', 'graph_modulator', 'alignment_head')
+        GRAPH_PREFIXES = ('graph_encoder', 'graph_modulator')
         buckets = {'bb_decay': [], 'bb_nodecay': [], 'gr_decay': [], 'gr_nodecay': []}
         for n, p in self.model.named_parameters():
             if not p.requires_grad:
@@ -357,11 +324,8 @@ def main(args):
             pct_start=0.1,                                        # verified original EEGDM value (base_*.yaml)
         ),
         n_class      = 6,
-        lambda_align = args.lambda_align,
         use_graph    = args.use_graph,
         backbone_ckpt = args.backbone_ckpt,
-        align_start_epoch = args.align_start_epoch,
-        align_ramp_epochs = args.align_ramp_epochs,
         gcn_layers         = args.gcn_layers,
         graph_dim          = args.graph_dim,
         gcn_dropout        = args.gcn_dropout,
@@ -434,9 +398,6 @@ if __name__ == '__main__':
     parser.add_argument('--batch_size', type=int, default=32)
     parser.add_argument('--epochs', type=int, default=30)
 
-    parser.add_argument('--lambda_align', type=float, default=0.1)
-    parser.add_argument('--align_start_epoch', type=int, default=5)
-    parser.add_argument('--align_ramp_epochs', type=int, default=5)
     parser.add_argument('--graph_lr', type=float, default=1e-5)
     parser.add_argument('--graph_max_lr', type=float, default=5e-4)
     parser.add_argument('--graph_weight_decay', type=float, default=0.05)
