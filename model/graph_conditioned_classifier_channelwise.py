@@ -18,7 +18,6 @@ import torch.nn as nn
 from .graph_encoder_channelwise import GraphEncoderChannelwise
 from .graph_utils import vector_to_adjacency
 from .graph_film import GraphFiLMChannelwise
-from .graph_film_gated import GraphLatentModulationChannelwise
 from .alignment import AlignmentHead
 
 
@@ -38,7 +37,6 @@ class GraphConditionedClassifierChannelwise(nn.Module):
         gcn_dropout = 0.1,
         use_graph  = True,
         random_tokens = False,
-        film = 'standard',
         augment_icoh = False,
         icoh_edge_dropout_p = 0.1,
     ):
@@ -62,7 +60,7 @@ class GraphConditionedClassifierChannelwise(nn.Module):
             dropout    = gcn_dropout,
         ) if use_graph else None
 
-        self.graph_modulator = (GraphLatentModulationChannelwise if film == 'gated' else GraphFiLMChannelwise)(
+        self.graph_modulator = GraphFiLMChannelwise(
             token_dim = token_dim,
             graph_dim = graph_dim,
         ) if use_graph else None

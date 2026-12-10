@@ -117,7 +117,6 @@ class PLGraphConditionedClassifierChannelwise(pl.LightningModule):
                  gcn_dropout=0.1,
                  augment_icoh=False,
                  random_tokens=False,
-                 film='standard',
                  icoh_edge_dropout_p=0.1,
                  fix_extractor_fold=False):
         super().__init__()
@@ -138,7 +137,6 @@ class PLGraphConditionedClassifierChannelwise(pl.LightningModule):
             use_graph  = use_graph,
             augment_icoh = augment_icoh,
             random_tokens = random_tokens,
-            film = film,
             icoh_edge_dropout_p = icoh_edge_dropout_p,
         )
 
@@ -342,7 +340,6 @@ def main(args):
         gcn_dropout        = args.gcn_dropout,
         augment_icoh       = bool(args.augment_icoh),
         random_tokens      = bool(args.random_tokens),
-        film               = args.film,
         icoh_edge_dropout_p = args.icoh_edge_dropout_p,
         fix_extractor_fold = bool(args.fix_extractor_fold),
     )
@@ -430,7 +427,6 @@ if __name__ == '__main__':
     parser.add_argument('--gcn_dropout', type=float, default=0.1)
     parser.add_argument('--augment_icoh', type=int, default=1)  # DropEdge on (training only)
     parser.add_argument('--random_tokens', type=int, default=0)  # 1 = edge-weights-only ablation
-    parser.add_argument('--film', type=str, default='standard', choices=['standard', 'gated'])
     parser.add_argument('--icoh_edge_dropout_p', type=float, default=0.1)
     parser.add_argument('--fix_extractor_fold', type=int, default=0)
     args = parser.parse_args()
