@@ -20,4 +20,3 @@ slurm-*.out
 resubmit_*.sh
 resubmit_*.log
 submitted_*.txt
-README*
